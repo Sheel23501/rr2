@@ -632,12 +632,15 @@ export const getPatientReport48Hours = async (userId) => {
     // 2. Fetch Chat Logs from last 48 hours
     const logsQuery = query(
       collection(db, 'ai_chat_logs'),
-      where('userId', '==', userId),
-      where('timestamp', '>=', fortyEightHoursAgo),
-      orderBy('timestamp', 'asc')
+      where('userId', '==', userId)
     );
     const logsSnap = await getDocs(logsQuery);
-    const chatHistory = logsSnap.docs.map(d => d.data());
+    
+    // Filter by 48 hours and sort ascending locally to bypass Firestore index requirement
+    const chatHistory = logsSnap.docs
+      .map(d => d.data())
+      .filter(log => log.timestamp >= fortyEightHoursAgo)
+      .sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
 
     // 3. Extract Emotion Timeline (only user messages with valid emotions)
     const emotionTimeline = chatHistory
@@ -698,11 +701,12 @@ export const getPatientSessionNotes = async (patientId) => {
   try {
     const q = query(
       collection(db, 'doctor_session_notes'),
-      where('patient_id', '==', patientId),
-      orderBy('createdAt', 'desc')
+      where('patient_id', '==', patientId)
     );
     const querySnapshot = await getDocs(q);
-    return querySnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+    const notes = querySnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+    // Sort client-side to avoid needing a composite index in Firestore
+    return notes.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   } catch (error) {
     console.error('Error fetching session notes:', error);
     return [];
