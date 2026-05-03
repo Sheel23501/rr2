@@ -41,6 +41,8 @@ const PatientHistoryPanel = ({ open, onClose, patient }) => {
   }, [open, patient]);
 
   if (!open) return null;
+  if (!patient) return null;
+
 
   const TabButton = ({ id, label, icon }) => (
     <button

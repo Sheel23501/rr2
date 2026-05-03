@@ -891,6 +891,19 @@ const Dashboard = () => {
     setShowScheduleModal(true);
   };
 
+  // Called when the Escalation Modal asks to connect to a doctor.
+  // Switches the patient to the Doctors tab so they can pick one.
+  const handleEscalationDoctorSelected = (doctor) => {
+    if (doctor) {
+      // A specific doctor was passed – open chat directly
+      handleStartChat(doctor);
+    } else {
+      // No specific doctor – take patient to doctors list
+      setActiveTab('doctors');
+    }
+  };
+
+
   const handleLogout = async () => {
     try {
       await logout();

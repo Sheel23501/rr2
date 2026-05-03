@@ -1810,7 +1810,7 @@ const DoctorDashboard = () => {
 
       {/* Phase 6: Patient History Panel */}
       <PatientHistoryPanel 
-        open={historyPanelOpen}
+        open={historyPanelOpen && !!viewingPatientHistory}
         onClose={() => setHistoryPanelOpen(false)}
         patient={viewingPatientHistory}
       />
