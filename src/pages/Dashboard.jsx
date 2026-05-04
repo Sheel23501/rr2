@@ -763,6 +763,9 @@ const Dashboard = () => {
   const [emotionAnalysisEnabled, setEmotionAnalysisEnabled] = useState(false);
   const [detectedEmotion, setDetectedEmotion] = useState(null);
   const [emotionAnalyzing, setEmotionAnalyzing] = useState(false);
+  const [msgEmotionLoading, setMsgEmotionLoading] = useState(false);
+  const [msgEmotionResult, setMsgEmotionResult] = useState(null); // { emotion, confidence }
+  const [lastSentMessage, setLastSentMessage] = useState('');
   const [pendingVideoRoomCode, setPendingVideoRoomCode] = useState(null);
   const [isOutgoingCall, setIsOutgoingCall] = useState(false);
   const [myAppointments, setMyAppointments] = useState([]);
@@ -945,6 +948,8 @@ const Dashboard = () => {
     if (!chatInput.trim()) return;
     const messageToSend = chatInput;
     setChatInput('');
+    setLastSentMessage(messageToSend);
+    setMsgEmotionResult(null);
     setChatLoading(true);
     const chatId = getChatId();
     try {
@@ -976,6 +981,41 @@ const Dashboard = () => {
       console.error("Error sending message:", error);
     } finally {
       setChatLoading(false);
+    }
+  };
+
+  const handleEmotionAnalysis = async () => {
+    if (msgEmotionLoading) return;
+    const textToAnalyze = chatInput.trim() || lastSentMessage;
+    if (!textToAnalyze) {
+      setMsgEmotionResult({ emotion: 'type a message first', confidence: null });
+      setTimeout(() => setMsgEmotionResult(null), 2500);
+      return;
+    }
+    setMsgEmotionLoading(true);
+    setMsgEmotionResult(null);
+    try {
+      const result = await detectMessageEmotion(textToAnalyze);
+      const emotion = result?.emotion || 'unknown';
+      const confidence = result?.confidence ? Math.round(result.confidence * 100) : null;
+      setMsgEmotionResult({ emotion, confidence });
+      const chatId = getChatId();
+      if (chatId && result) {
+        const emotionData = {
+          patientId: currentUser.uid,
+          messageText: textToAnalyze,
+          emotion,
+          confidence: result.confidence,
+          severity: result.severity,
+          risk_flag: result.risk_flag || false,
+        };
+        savePatientEmotionLog(chatId, emotionData);
+        updateChatPatientEmotion(chatId, emotionData);
+      }
+    } catch {
+      setMsgEmotionResult({ emotion: 'unknown', confidence: null });
+    } finally {
+      setMsgEmotionLoading(false);
     }
   };
 
@@ -1226,23 +1266,65 @@ const Dashboard = () => {
                 )}
               </div>
               {/* Chat Input */}
-              <div className="absolute bottom-0 w-full flex items-center gap-3 px-4 py-4 border-t border-primary-100 bg-white rounded-b-3xl">
-                <input
-                  type="text"
-                  placeholder="Type your message..."
-                  className="flex-1 border border-primary-200 rounded-full px-4 py-3 focus:outline-none focus:ring-2 focus:ring-primary-400 focus:border-transparent text-sm bg-primary-50"
-                  value={chatInput}
-                  onChange={e => setChatInput(e.target.value)}
-                  onKeyDown={e => { if (e.key === 'Enter') handleSendMessage(); setIsTyping(true); setTimeout(() => setIsTyping(false), 1200); }}
-                  autoFocus
-                />
-                <button
-                  className="bg-primary-600 text-white px-8 py-3 rounded-full hover:bg-primary-700 transition-colors text-base font-semibold disabled:opacity-50 disabled:cursor-not-allowed shadow flex items-center gap-2"
-                  onClick={handleSendMessage}
-                  disabled={!chatInput.trim()}
-                >
-                  Send
-                </button>
+              <div className="absolute bottom-0 w-full flex flex-col border-t border-primary-100 bg-white rounded-b-3xl">
+                {msgEmotionResult && (
+                  <div style={{ padding: '6px 16px 0', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    {msgEmotionResult.emotion === 'type a message first' ? (
+                      <span style={{ fontSize: '12px', fontWeight: 600, color: '#d97706', padding: '2px 10px', borderRadius: '99px', background: '#fffbeb', border: '1px solid #fde68a' }}>
+                        ✍️ Type or send a message first
+                      </span>
+                    ) : (
+                      <>
+                        <span style={{ fontSize: '11px', fontWeight: 700, color: '#6b7280', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Emotion:</span>
+                        <span style={{
+                          fontSize: '12px', fontWeight: 700, padding: '2px 10px', borderRadius: '99px',
+                          background: msgEmotionResult.emotion === 'unknown' ? '#f3f4f6' : '#dcfce7',
+                          color: msgEmotionResult.emotion === 'unknown' ? '#6b7280' : '#166534',
+                          border: msgEmotionResult.emotion === 'unknown' ? '1px solid #e5e7eb' : '1px solid #bbf7d0',
+                        }}>
+                          {getEmotionEmoji(msgEmotionResult.emotion)} {msgEmotionResult.emotion}
+                          {msgEmotionResult.confidence !== null ? ` · ${msgEmotionResult.confidence}%` : ''}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                )}
+                <div className="flex items-center gap-3 px-4 py-4">
+                  <input
+                    type="text"
+                    placeholder="Type your message..."
+                    className="flex-1 border border-primary-200 rounded-full px-4 py-3 focus:outline-none focus:ring-2 focus:ring-primary-400 focus:border-transparent text-sm bg-primary-50"
+                    value={chatInput}
+                    onChange={e => setChatInput(e.target.value)}
+                    onKeyDown={e => { if (e.key === 'Enter') handleSendMessage(); setIsTyping(true); setTimeout(() => setIsTyping(false), 1200); }}
+                    autoFocus
+                  />
+                  <button
+                    title={msgEmotionLoading ? 'Analyzing...' : 'Analyze emotion of your message'}
+                    onClick={handleEmotionAnalysis}
+                    style={{
+                      width: '44px', height: '44px', borderRadius: '50%', border: '2px solid #bbf7d0',
+                      background: msgEmotionLoading ? '#e5e7eb' : '#f0fdf4',
+                      color: msgEmotionLoading ? '#9ca3af' : '#15803d',
+                      display: 'flex', alignItems: 'center', justifyContent: 'center',
+                      cursor: msgEmotionLoading ? 'wait' : 'pointer',
+                      flexShrink: 0, fontSize: '20px',
+                      transition: 'background 0.15s, transform 0.1s',
+                      boxShadow: '0 2px 6px rgba(0,0,0,0.08)',
+                    }}
+                    onMouseEnter={e => { if (!msgEmotionLoading) e.currentTarget.style.background = '#dcfce7'; }}
+                    onMouseLeave={e => { e.currentTarget.style.background = msgEmotionLoading ? '#e5e7eb' : '#f0fdf4'; }}
+                  >
+                    {msgEmotionLoading ? '⏳' : '🧠'}
+                  </button>
+                  <button
+                    className="bg-primary-600 text-white px-8 py-3 rounded-full hover:bg-primary-700 transition-colors text-base font-semibold disabled:opacity-50 disabled:cursor-not-allowed shadow flex items-center gap-2"
+                    onClick={handleSendMessage}
+                    disabled={!chatInput.trim()}
+                  >
+                    Send
+                  </button>
+                </div>
               </div>
             </div>
           </div>

@@ -40,7 +40,49 @@ app.use(cors({
   allowedHeaders: ['Content-Type', 'Authorization']
 }));
 
-app.use(express.json());
+app.use(express.json({ limit: '10mb' }));
+
+// Facial emotion endpoint
+app.post('/api/analyze-facial-emotion', async (req, res) => {
+  try {
+    const { image } = req.body;
+    if (!image) return res.status(400).json({ error: 'No image provided' });
+
+    const HF_TOKEN = process.env.HF_TOKEN || process.env.HUGGINGFACE_API_KEY;
+    if (!HF_TOKEN) return res.status(500).json({ error: 'Missing HF API Key' });
+
+    const base64Data = image.replace(/^data:image\/\w+;base64,/, '');
+    const buffer = Buffer.from(base64Data, 'base64');
+
+    const response = await fetch(
+      "https://api-inference.huggingface.co/models/dima806/facial_emotions_image_detection",
+      {
+        headers: {
+          Authorization: `Bearer ${HF_TOKEN}`,
+          "Content-Type": "application/octet-stream",
+        },
+        method: "POST",
+        body: buffer,
+      }
+    );
+
+    if (!response.ok) throw new Error(`HF API error: ${response.statusText}`);
+    
+    const result = await response.json();
+    let detectedEmotion = 'unknown';
+    let confidence = 0;
+    
+    if (Array.isArray(result) && result.length > 0) {
+      detectedEmotion = result[0].label;
+      confidence = result[0].score;
+    }
+
+    res.json({ emotion: detectedEmotion, confidence });
+  } catch (error) {
+    console.error("Facial emotion analysis failed:", error);
+    res.status(500).json({ error: 'Failed to analyze emotion' });
+  }
+});
 
 // Multer setup for image uploads (stored in tmp)
 const upload = multer({ dest: path.join(process.cwd(), 'tmp_uploads') });
@@ -60,6 +102,7 @@ const HF_TOKEN = process.env.HF_TOKEN || HUGGINGFACE_API_KEY;
 const EMOTION_PROVIDER = process.env.EMOTION_PROVIDER || (HUGGINGFACE_API_KEY ? 'hf' : 'local');
 const HF_TEXT_MODEL = process.env.HF_TEXT_MODEL || 'cointegrated/rubert-tiny2-cedr-emotion-detection';
 const HF_IMAGE_MODEL = process.env.HF_IMAGE_MODEL || 'trpakov/vit-face-expression';
+const HF_AUDIO_MODEL = process.env.HF_AUDIO_MODEL || 'ehcalabres/wav2vec2-lg-xlsr-en-speech-emotion-recognition';
 
 // Track active call rooms in memory (for demo; use database in production)
 const activeRooms = new Map();
@@ -768,6 +811,85 @@ app.get('/api/rooms/:roomId', (req, res) => {
   }
   
   res.json({ success: true, roomId, participants: room.participants });
+});
+
+// ============== Health Check ==============
+/**
+ * GET /api/health
+ * Returns operational status and validates critical API keys.
+ */
+app.get('/api/health', (_req, res) => {
+  const checks = {
+    server: 'ok',
+    twilio: !!(TWILIO_ACCOUNT_SID && TWILIO_AUTH_TOKEN) ? 'configured' : 'missing credentials',
+    huggingface: HF_TOKEN ? 'configured' : 'missing HF_TOKEN',
+    gemini: process.env.VITE_GEMINI_API_KEY ? 'configured' : 'missing VITE_GEMINI_API_KEY (frontend only)',
+    firebase: process.env.VITE_FIREBASE_PROJECT_ID ? 'configured' : 'missing VITE_FIREBASE_PROJECT_ID',
+    emotionProvider: EMOTION_PROVIDER,
+  };
+  const allOk = checks.twilio !== 'missing credentials';
+  res.status(allOk ? 200 : 503).json({
+    status: allOk ? 'healthy' : 'degraded',
+    timestamp: new Date().toISOString(),
+    checks,
+  });
+});
+
+// ============== Chat History API ==============
+/**
+ * GET /api/chat/history?user_id=&range=24h&chat_id=
+ * Returns last 24h messages from a specific chat (identified by chat_id).
+ * Data lives in Firestore client-side; this endpoint documents the contract
+ * and returns a clear error when chat_id is missing.
+ */
+app.get('/api/chat/history', (req, res) => {
+  const { chat_id, user_id, range } = req.query;
+  if (!chat_id && !user_id) {
+    return res.status(400).json({ success: false, error: 'chat_id or user_id is required' });
+  }
+  // Firestore queries are handled client-side via getChatHistory24h() in firestore.js.
+  // This endpoint serves as a contract definition and can be extended with Firebase Admin SDK.
+  return res.json({
+    success: true,
+    message: 'Use getChatHistory24h(chatId) from firestore.js for direct Firestore access.',
+    chat_id: chat_id || `${user_id}_<doctorId>`,
+    range: range || '24h',
+    note: 'Firestore client SDK handles this on the frontend — no server-side Admin SDK configured.',
+  });
+});
+
+// ============== Doctor Notes API ==============
+/**
+ * POST /api/doctor/notes
+ * Body: { doctor_id, patient_id, note }
+ * Stores a doctor note (Firestore-backed; frontend uses saveDoctorNote from firestore.js).
+ */
+app.post('/api/doctor/notes', (req, res) => {
+  const { doctor_id, patient_id, note } = req.body || {};
+  if (!doctor_id || !patient_id || !note) {
+    return res.status(400).json({ success: false, error: 'doctor_id, patient_id, and note are required' });
+  }
+  return res.json({
+    success: true,
+    message: 'Use saveDoctorNote() from firestore.js to persist to Firestore.',
+    payload: { doctor_id, patient_id, note, timestamp: new Date().toISOString() },
+  });
+});
+
+/**
+ * GET /api/doctor/notes?patient_id=&doctor_id=
+ */
+app.get('/api/doctor/notes', (req, res) => {
+  const { patient_id, doctor_id } = req.query;
+  if (!patient_id) {
+    return res.status(400).json({ success: false, error: 'patient_id is required' });
+  }
+  return res.json({
+    success: true,
+    message: 'Use getDoctorNotes(patientId, doctorId) from firestore.js to fetch from Firestore.',
+    patient_id,
+    doctor_id: doctor_id || null,
+  });
 });
 
 // ============== Chat Escalation Endpoint ==============

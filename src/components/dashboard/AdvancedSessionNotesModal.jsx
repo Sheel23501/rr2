@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { FaTimes, FaBrain, FaSave, FaMagic, FaExclamationTriangle, FaHistory, FaCheckCircle, FaUser } from 'react-icons/fa';
-import { getPatientReport48Hours, getPatientSessionNotes, saveSessionNote } from '../../services/firestore';
+import { getPatientReport48Hours, getPatientSessionNotes, saveSessionNote, saveDoctorNote } from '../../services/firestore';
 import { generateSessionNoteDraft } from '../../services/gemini';
 
 const AdvancedSessionNotesModal = ({ open, onClose, patient, doctorId }) => {
@@ -86,7 +86,11 @@ const AdvancedSessionNotesModal = ({ open, onClose, patient, doctorId }) => {
         status: status,
       };
       const noteId = await saveSessionNote(noteData);
-      
+
+      // Also write to doctor_notes (REST-compatible collection) for /api/doctor/notes
+      const flatNote = [summary, keyPoints, observations, recommendations].filter(Boolean).join('\n---\n');
+      saveDoctorNote({ doctor_id: doctorId, patient_id: patient.id, note: flatNote }).catch(() => {});
+
       // Prepend to past notes for immediate UI update
       setPastNotes(prev => [{
         id: noteId,

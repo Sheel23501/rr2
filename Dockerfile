@@ -5,7 +5,7 @@
 # ──────────────────────────────────────────────────────────────
 
 # ── Stage 1: Build frontend ──────────────────────────────────
-FROM node:20-alpine AS builder
+FROM node:22-alpine AS builder
 
 WORKDIR /app
 
@@ -13,7 +13,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 
 # Install ALL dependencies (dev + prod) for the build step
-RUN npm ci
+RUN npm ci --no-audit --no-fund
 
 # Copy the rest of the source code
 COPY . .
@@ -36,13 +36,13 @@ RUN npm run build
 
 
 # ── Stage 2: Production runtime ──────────────────────────────
-FROM node:20-alpine AS production
+FROM node:22-alpine AS production
 
 WORKDIR /app
 
 # Install only production dependencies
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev
+RUN npm ci --omit=dev --no-audit --no-fund
 
 # Copy built frontend from Stage 1
 COPY --from=builder /app/dist ./dist

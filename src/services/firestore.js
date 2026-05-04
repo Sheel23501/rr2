@@ -1,6 +1,6 @@
 import { db } from '../config/firebase';
 import { doc, setDoc, getDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
-import { collection, query, where, getDocs, addDoc, onSnapshot, orderBy, increment, limit } from 'firebase/firestore';
+import { collection, query, where, getDocs, addDoc, onSnapshot, orderBy, increment, limit, Timestamp } from 'firebase/firestore';
 
 export const saveUserProfile = async (user, role) => {
   if (!user) return;
@@ -495,14 +495,15 @@ export const saveGad7Result = async (userId, score, severity, answers) => {
       timestamp: new Date().toISOString(),
     });
 
-    // 2. Update the user's profile with the latest score and date
+    // 2. Update the user's profile — use setDoc merge:true so it works even if
+    //    the field never existed (updateDoc fails on missing fields on some SDK versions)
     const userRef = doc(db, 'userProfiles', userId);
-    await updateDoc(userRef, {
+    await setDoc(userRef, {
       lastGad7Score: score,
       lastGad7Severity: severity,
       lastGad7Date: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
-    });
+    }, { merge: true });
     console.log('✅ GAD-7 result saved for user:', userId);
   } catch (error) {
     console.error('Error saving GAD-7 result:', error);
@@ -613,6 +614,36 @@ export const logAIChatMessage = async (sessionId, userId, messageText, senderTyp
 };
 
 /**
+ * Logs camera-based facial emotion.
+ * @param {string} userId
+ * @param {string} emotion
+ * @param {number} confidence
+ */
+export const logFacialEmotion = async (userId, emotion, confidence) => {
+  if (!userId) return;
+  try {
+    await addDoc(collection(db, 'users', userId, 'emotionLogs'), {
+      emotion,
+      confidence,
+      source: 'camera',
+      timestamp: new Date().toISOString(),
+    });
+  } catch (error) {
+    console.error('Error logging facial emotion:', error);
+  }
+};
+
+export const listenForFacialEmotions = (userId, callback) => {
+  if (!userId) return () => {};
+  const ref = collection(db, 'users', userId, 'emotionLogs');
+  const q = query(ref, orderBy('timestamp', 'desc'), limit(10));
+  return onSnapshot(q, (snapshot) => {
+    const emotions = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+    callback(emotions);
+  });
+};
+
+/**
  * Aggregates the last 48 hours of patient data for the doctor report.
  * @param {string} userId 
  * @returns {Promise<Object>} - The comprehensive report
@@ -628,23 +659,48 @@ export const getPatientReport48Hours = async (userId) => {
     const userRef = doc(db, 'userProfiles', userId);
     const userSnap = await getDoc(userRef);
     const userData = userSnap.exists() ? userSnap.data() : {};
-    
+
+    // 1b. If userProfile has no GAD-7 score, query gad7Results directly as fallback
+    let gadScore = userData.lastGad7Score ?? null;
+    let gadSeverity = userData.lastGad7Severity || null;
+    if (gadScore === null || gadScore === undefined) {
+      try {
+        const gad7Query = query(
+          collection(db, 'gad7Results'),
+          where('userId', '==', userId)
+        );
+        const gad7Snap = await getDocs(gad7Query);
+        if (!gad7Snap.empty) {
+          const sorted = gad7Snap.docs
+            .map(d => d.data())
+            .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+          gadScore = sorted[0].score;
+          gadSeverity = sorted[0].severity;
+        }
+      } catch (gad7Err) {
+        console.warn('GAD-7 fallback query failed:', gad7Err);
+      }
+    }
+
     // 2. Fetch Chat Logs from last 48 hours
     const logsQuery = query(
       collection(db, 'ai_chat_logs'),
       where('userId', '==', userId)
     );
     const logsSnap = await getDocs(logsQuery);
-    
+
     // Filter by 48 hours and sort ascending locally to bypass Firestore index requirement
     const chatHistory = logsSnap.docs
       .map(d => d.data())
       .filter(log => log.timestamp >= fortyEightHoursAgo)
       .sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
 
-    // 3. Extract Emotion Timeline (only user messages with valid emotions)
+    // 3. Extract Emotion Timeline — include any log with a valid emotionLabel.
+    //    Emotions are stored on both user messages and AI response messages; all reflect patient state.
     const emotionTimeline = chatHistory
-      .filter(log => log.senderType === 'user' && log.emotionLabel)
+      .filter(log => log.emotionLabel && log.emotionLabel !== 'null' &&
+                     log.emotionLabel.toLowerCase() !== 'unknown' &&
+                     log.emotionLabel.toLowerCase() !== 'neutral')
       .map(log => ({
         time: log.timestamp,
         emotion: log.emotionLabel
@@ -652,15 +708,15 @@ export const getPatientReport48Hours = async (userId) => {
 
     // 4. Calculate Risk Level (Basic rules engine)
     let riskLevel = 'Low';
-    if (userData.lastGad7Severity === 'Severe') {
+    if (gadSeverity === 'Severe') {
       riskLevel = 'High Risk';
     } else if (emotionTimeline.filter(e => ['anxious', 'fear', 'sad', 'stressed'].includes(e.emotion.toLowerCase())).length > 5) {
       riskLevel = 'Needs Attention';
     }
 
     return {
-      gad_score: userData.lastGad7Score || null,
-      severity: userData.lastGad7Severity || 'Not Taken',
+      gad_score: gadScore !== undefined ? gadScore : null,
+      severity: gadSeverity || 'Not Taken',
       chat_history: chatHistory,
       emotion_timeline: emotionTimeline,
       risk_level: riskLevel,
@@ -749,4 +805,88 @@ export const getChattedPatientIds = async (doctorId) => {
     }
   });
   return patientIds;
+};
+
+// ============== CHAT HISTORY (last 24h) ==============
+
+/**
+ * Returns the last 24 hours of messages from a doctor-patient chat.
+ * @param {string} chatId - e.g. `${doctorId}_${patientId}`
+ * @returns {Promise<Array>} [{sender, message, timestamp}]
+ */
+export const getChatHistory24h = async (chatId) => {
+  if (!chatId) return [];
+  try {
+    const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    const messagesRef = collection(db, 'chats', chatId, 'messages');
+    const q = query(messagesRef, orderBy('timestamp', 'asc'));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map(d => {
+        const data = d.data();
+        const ts = data.timestamp?.toDate ? data.timestamp.toDate().toISOString() : (data.timestamp instanceof Date ? data.timestamp.toISOString() : data.timestamp);
+        return {
+          id: d.id,
+          sender: data.senderRole === 'doctor' ? 'doctor' : 'patient',
+          message: data.text,
+          timestamp: ts,
+          senderName: data.senderName || data.senderId,
+        };
+      })
+      .filter(msg => msg.timestamp >= cutoff);
+  } catch (err) {
+    console.error('getChatHistory24h error:', err);
+    return [];
+  }
+};
+
+// ============== DOCTOR NOTES (simple REST-compatible API) ==============
+
+/**
+ * Save a doctor note for a patient.
+ * @param {Object} noteData - { doctor_id, patient_id, note, timestamp? }
+ * @returns {Promise<string>} - doc ID
+ */
+export const saveDoctorNote = async (noteData) => {
+  try {
+    const ref = await addDoc(collection(db, 'doctor_notes'), {
+      doctor_id: noteData.doctor_id,
+      patient_id: noteData.patient_id,
+      note: noteData.note,
+      timestamp: noteData.timestamp || new Date().toISOString(),
+      createdAt: new Date().toISOString(),
+    });
+    return ref.id;
+  } catch (err) {
+    console.error('saveDoctorNote error:', err);
+    throw err;
+  }
+};
+
+/**
+ * Fetch all notes a doctor has written for a patient, newest first.
+ * @param {string} patientId
+ * @param {string} doctorId  (optional — omit to get notes from all doctors)
+ * @returns {Promise<Array>}
+ */
+export const getDoctorNotes = async (patientId, doctorId = null) => {
+  if (!patientId) return [];
+  try {
+    let q;
+    if (doctorId) {
+      q = query(
+        collection(db, 'doctor_notes'),
+        where('patient_id', '==', patientId),
+        where('doctor_id', '==', doctorId)
+      );
+    } else {
+      q = query(collection(db, 'doctor_notes'), where('patient_id', '==', patientId));
+    }
+    const snap = await getDocs(q);
+    const notes = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    return notes.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+  } catch (err) {
+    console.error('getDoctorNotes error:', err);
+    return [];
+  }
 };

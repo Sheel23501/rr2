@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { FiSend, FiX, FiMessageCircle, FiMic, FiMicOff, FiVolume2, FiVolumeX, FiAlertTriangle } from 'react-icons/fi';
+import { FiSend, FiX, FiMessageCircle, FiMic, FiMicOff, FiVolume2, FiVolumeX, FiAlertTriangle, FiCamera, FiVideoOff } from 'react-icons/fi';
 import { BsRobot } from 'react-icons/bs';
 import { FaBrain, FaHeart } from 'react-icons/fa';
 import { getGeminiResponse, resetConversationTracking } from '../../services/gemini';
@@ -8,7 +8,7 @@ import { toFriendlyLabel } from '../../utils/emotionLabels';
 import { useVoiceAssistant } from '../../utils/useVoiceAssistant';
 import EscalationModal from './EscalationModal';
 import Gad7Modal from './Gad7Modal';
-import { saveGad7Result, startAISession, endAISession, logAIChatMessage } from '../../services/firestore';
+import { saveGad7Result, startAISession, endAISession, logAIChatMessage, logFacialEmotion } from '../../services/firestore';
 
 // Helper to get emoji for emotion
 const getEmotionEmoji = (emotion) => {
@@ -55,6 +55,14 @@ const AITherapistChat = ({ autoOpen = false, onNavigateToDoctors, currentUser })
 
   // GAD-7 state
   const [showGad7Modal, setShowGad7Modal] = useState(false);
+  
+  // Camera Emotion States
+  const [showCamera, setShowCamera] = useState(false);
+  const [cameraError, setCameraError] = useState('');
+  const [facialEmotion, setFacialEmotion] = useState(null);
+  const videoRef = useRef(null);
+  const canvasRef = useRef(null);
+  const streamRef = useRef(null);
   const [gad7Context, setGad7Context] = useState(null);
 
   const [chatStarted, setChatStarted] = useState(false);
@@ -96,15 +104,15 @@ const AITherapistChat = ({ autoOpen = false, onNavigateToDoctors, currentUser })
   };
 
   const handleGad7Complete = async (score, severity, answers) => {
-    if (currentUser?.uid) {
-      try {
+    try {
+      if (currentUser) {
         await saveGad7Result(currentUser.uid, score, severity, answers);
-      } catch (err) {
-        console.error("Failed to save GAD-7:", err);
       }
+      setGad7Context({ score, severity });
+      setShowGad7Modal(false);
+    } catch (error) {
+      console.error('Error saving GAD-7 result:', error);
     }
-    setGad7Context({ score, severity });
-    setShowGad7Modal(false);
     setChatStarted(true); // Now start the chat!
 
     if (score >= 15) {
@@ -112,6 +120,60 @@ const AITherapistChat = ({ autoOpen = false, onNavigateToDoctors, currentUser })
       setEscalationRiskScore(score);
       setEscalationReason('Severe Anxiety detected on GAD-7 assessment');
       setShowEscalationModal(true);
+    }
+  };
+
+  const startCamera = async () => {
+    setShowCamera(true);
+    setCameraError('');
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+      streamRef.current = stream;
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+      }
+    } catch (err) {
+      setCameraError('Camera access denied or unavailable.');
+    }
+  };
+
+  const stopCamera = () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach(track => track.stop());
+      streamRef.current = null;
+    }
+    setShowCamera(false);
+  };
+
+  const captureAndAnalyze = async () => {
+    if (!videoRef.current || !canvasRef.current) return;
+    const video = videoRef.current;
+    const canvas = canvasRef.current;
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const base64Image = canvas.toDataURL('image/jpeg');
+    
+    stopCamera();
+    
+    try {
+      const res = await fetch('http://localhost:5000/api/analyze-facial-emotion', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ image: base64Image, patientId: currentUser?.uid })
+      });
+      const data = await res.json();
+      if (data.emotion) {
+        const readableEmotion = toFriendlyLabel(data.emotion);
+        setFacialEmotion(readableEmotion);
+        if (currentUser) {
+          logFacialEmotion(currentUser.uid, readableEmotion, data.confidence);
+        }
+      }
+    } catch (err) {
+      console.error('Facial emotion analysis failed:', err);
+      setFacialEmotion('unknown');
     }
   };
 
@@ -194,11 +256,6 @@ const AITherapistChat = ({ autoOpen = false, onNavigateToDoctors, currentUser })
     setIsLoading(true);
     setError(null);
 
-    // Log user message
-    if (sessionIdRef.current && currentUser?.uid) {
-      logAIChatMessage(sessionIdRef.current, currentUser.uid, userMessage.content, 'user', null);
-    }
-
     try {
       // Prepare conversation history for API
       const conversationHistory = [...messages, userMessage].map(msg => ({
@@ -208,7 +265,7 @@ const AITherapistChat = ({ autoOpen = false, onNavigateToDoctors, currentUser })
 
       // Get AI response with emotion analysis and GAD-7 context
       const result = await getGeminiResponse(conversationHistory, { gad7Context });
-      
+
       // Handle both old string format and new object format
       const aiResponseText = typeof result === 'string' ? result : result.response;
       const emotion = typeof result === 'object' ? result.emotion : null;
@@ -220,7 +277,7 @@ const AITherapistChat = ({ autoOpen = false, onNavigateToDoctors, currentUser })
       const escReason = typeof result === 'object' ? result.escalation_reason : '';
       const escRiskScore = typeof result === 'object' ? result.risk_score : 0;
       const escAvgRisk = typeof result === 'object' ? result.avg_risk : 0;
-      
+
       // Update text-based emotion detection
       if (emotion && emotion !== 'Unknown') {
         setTextEmotion(emotion);
@@ -235,6 +292,11 @@ const AITherapistChat = ({ autoOpen = false, onNavigateToDoctors, currentUser })
         setCurrentTip(tip);
       }
 
+      // Log user message WITH detected emotion so timeline queries find it
+      if (sessionIdRef.current && currentUser?.uid) {
+        logAIChatMessage(sessionIdRef.current, currentUser.uid, userMessage.content, 'user', emotion || 'unknown');
+      }
+
       // Add AI response to chat
       const assistantMessage = {
         id: Date.now() + 1,
@@ -247,9 +309,9 @@ const AITherapistChat = ({ autoOpen = false, onNavigateToDoctors, currentUser })
 
       setMessages(prev => [...prev, assistantMessage]);
 
-      // Log AI response
+      // Log AI response (no emotionLabel — emotion belongs to the user message above)
       if (sessionIdRef.current && currentUser?.uid) {
-        logAIChatMessage(sessionIdRef.current, currentUser.uid, aiResponseText, 'ai', emotion);
+        logAIChatMessage(sessionIdRef.current, currentUser.uid, aiResponseText, 'ai', null);
       }
 
       // Handle escalation — show modal and lock chat
@@ -483,6 +545,31 @@ const AITherapistChat = ({ autoOpen = false, onNavigateToDoctors, currentUser })
         </div>
       )}
 
+      {/* Camera Modal */}
+      {showCamera && (
+        <div className="absolute inset-0 bg-black/80 z-50 flex flex-col items-center justify-center rounded-2xl p-4">
+          <div className="w-full max-w-sm bg-white rounded-xl overflow-hidden relative">
+            <button onClick={stopCamera} className="absolute top-2 right-2 text-white bg-black/50 rounded-full p-1 z-10"><FiX size={20}/></button>
+            {cameraError ? (
+              <div className="p-8 text-center">
+                <FiVideoOff className="mx-auto text-red-500 mb-2" size={32} />
+                <p className="text-red-500 text-sm">{cameraError}</p>
+              </div>
+            ) : (
+              <>
+                <video ref={videoRef} autoPlay playsInline className="w-full h-auto bg-black" />
+                <canvas ref={canvasRef} className="hidden" />
+                <div className="p-4 bg-white flex justify-center">
+                  <button onClick={captureAndAnalyze} className="bg-green-600 hover:bg-green-700 text-white font-semibold py-2 px-6 rounded-full flex items-center gap-2">
+                    <FiCamera /> Capture & Analyze
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Input Area */}
       <form onSubmit={handleSendMessage} className="px-4 py-4 bg-white border-t border-green-100">
         {/* Voice Input Transcript Display */}
@@ -508,6 +595,21 @@ const AITherapistChat = ({ autoOpen = false, onNavigateToDoctors, currentUser })
               {isListening ? <FiMicOff size={18} /> : <FiMic size={18} />}
             </button>
           )}
+          {/* Camera Emotion Button */}
+          <button
+            type="button"
+            onClick={startCamera}
+            disabled={isLoading || escalationTriggered}
+            className="bg-gray-100 hover:bg-gray-200 text-gray-600 p-3 rounded-full transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center relative"
+            title="Detect Emotion from Face"
+          >
+            <FiCamera size={18} />
+            {facialEmotion && (
+              <span className="absolute -top-1 -right-1 text-xs">
+                {getEmotionEmoji(facialEmotion)}
+              </span>
+            )}
+          </button>
           <input
             ref={inputRef}
             type="text"
