@@ -61,11 +61,7 @@ ENV PORT=4000
 
 # Expose both ports
 #  4000 = Express backend + Socket.IO + serves static frontend
-EXPOSE 4000
-
-# Health check
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD wget -qO- http://localhost:4000/api/twilio/rooms || exit 1
+EXPOSE $PORT
 
 # Start the backend server (which also serves the built frontend)
 CMD ["node", "server.js"]

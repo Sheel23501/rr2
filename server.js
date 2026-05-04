@@ -504,7 +504,7 @@ app.delete('/api/twilio/rooms/:roomName', async (req, res) => {
   }
 });
 
-const PORT = 4000; // Fixed port for signaling server
+const PORT = process.env.PORT || 4000; // Use environment PORT for Render deployment
 
 // Create HTTP server and attach Socket.IO for WebRTC signaling
 const httpServer = createServer(app);
