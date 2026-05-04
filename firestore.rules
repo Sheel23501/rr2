@@ -1,0 +1,133 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ── Helper functions ──────────────────────────────────────────
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return request.auth.uid == uid;
+    }
+
+    function isDoctor() {
+      return isSignedIn() &&
+        get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data.role == 'doctor';
+    }
+
+    function isPatient() {
+      return isSignedIn() &&
+        get(/databases/$(database)/documents/userProfiles/$(request.auth.uid)).data.role == 'patient';
+    }
+
+    // ── User Profiles ─────────────────────────────────────────────
+    match /userProfiles/{userId} {
+      allow read: if isSignedIn();          // doctors need to list patients
+      allow write: if isOwner(userId);      // only owner can write their own profile
+    }
+
+    // ── Chats & Messages ──────────────────────────────────────────
+    match /chats/{chatId} {
+      allow read, write: if isSignedIn();
+
+      match /messages/{messageId} {
+        allow read, write: if isSignedIn();
+      }
+
+      match /emotionLogs/{logId} {
+        allow read: if isDoctor();          // only doctors see emotion logs
+        allow write: if isSignedIn();       // backend writes these
+      }
+    }
+
+    // ── Doctor Session Notes ──────────────────────────────────────
+    match /doctor_session_notes/{noteId} {
+      allow read: if isDoctor() || isOwner(resource.data.patientId);
+      allow create: if isDoctor();
+      allow update, delete: if isDoctor() && isOwner(resource.data.doctorId);
+    }
+
+    // ── GAD-7 Results ─────────────────────────────────────────────
+    match /gad7Results/{docId} {
+      allow read: if isDoctor() || isOwner(resource.data.userId);
+      allow create: if isSignedIn();
+      allow update, delete: if isOwner(resource.data.userId);
+    }
+
+    // ── Mental Health Tests ───────────────────────────────────────
+    match /mental_health_tests/{docId} {
+      allow read: if isDoctor() || isOwner(resource.data.userId);
+      allow create: if isSignedIn();
+    }
+
+    match /mental_health_test_results/{docId} {
+      allow read: if isDoctor() || isOwner(resource.data.userId);
+      allow create: if isSignedIn();
+    }
+
+    match /testResults/{docId} {
+      allow read: if isDoctor() || isOwner(resource.data.userId);
+      allow create: if isSignedIn();
+    }
+
+    // ── AI Sessions & Logs ────────────────────────────────────────
+    match /ai_sessions/{sessionId} {
+      allow read: if isDoctor() || isOwner(resource.data.userId);
+      allow create: if isSignedIn();
+      allow update: if isOwner(resource.data.userId);
+    }
+
+    match /ai_chat_logs/{logId} {
+      allow read: if isDoctor() || isOwner(resource.data.userId);
+      allow create: if isSignedIn();
+    }
+
+    // ── Emotion Logs (per user) ───────────────────────────────────
+    match /users/{userId}/emotionLogs/{logId} {
+      allow read: if isDoctor() || isOwner(userId);
+      allow write: if isSignedIn();
+    }
+
+    // ── Escalations ───────────────────────────────────────────────
+    match /escalations/{docId} {
+      allow read: if isDoctor() || isOwner(resource.data.patientId);
+      allow create: if isSignedIn();
+      allow update: if isDoctor();
+    }
+
+    // ── Scheduled Chats ───────────────────────────────────────────
+    match /scheduledChats/{chatId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn();
+      allow update, delete: if isSignedIn();
+    }
+
+    // ── Chat Reports ──────────────────────────────────────────────
+    match /chat_reports/{reportId} {
+      allow read: if isDoctor() || isOwner(resource.data.patientId);
+      allow create: if isSignedIn();
+    }
+
+    // ── Video Transcripts ─────────────────────────────────────────
+    match /video_transcripts/{docId} {
+      allow read: if isDoctor() || isOwner(resource.data.patientId);
+      allow create: if isSignedIn();
+    }
+
+    match /transcript_summaries/{docId} {
+      allow read: if isDoctor() || isOwner(resource.data.patientId);
+      allow create: if isSignedIn();
+    }
+
+    // ── Messages (legacy) ─────────────────────────────────────────
+    match /messages/{messageId} {
+      allow read, write: if isSignedIn();
+    }
+
+    // ── Catch-all: deny everything else ──────────────────────────
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

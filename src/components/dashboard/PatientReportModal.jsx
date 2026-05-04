@@ -150,22 +150,28 @@ const PatientReportModal = ({ open, onClose, patient }) => {
                   <h3 style={{ fontSize: '14px', textTransform: 'uppercase', color: '#6b7280', fontWeight: 700, letterSpacing: '1px', marginBottom: '16px' }}>Latest GAD-7</h3>
                   <div style={{ display: 'flex', alignItems: 'flex-end', gap: '12px', marginBottom: '12px' }}>
                     <span style={{ fontSize: '48px', fontWeight: 800, lineHeight: 1, color: '#1f2937' }}>
-                      {report.gad_score !== null ? report.gad_score : '--'}
+                      {report.gad_score !== null && report.gad_score !== undefined ? report.gad_score : '--'}
                     </span>
                     <span style={{ fontSize: '18px', fontWeight: 600, color: '#9ca3af', paddingBottom: '6px' }}>/ 21</span>
                   </div>
                   <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                    <span style={{
-                      padding: '6px 12px',
-                      borderRadius: '8px',
-                      fontSize: '13px',
-                      fontWeight: 700,
-                      background: report.severity === 'Severe' ? '#fef2f2' : report.severity === 'Moderate' ? '#fffbeb' : '#f0fdf4',
-                      color: report.severity === 'Severe' ? '#dc2626' : report.severity === 'Moderate' ? '#d97706' : '#15803d',
-                      border: `1px solid ${report.severity === 'Severe' ? '#fecaca' : report.severity === 'Moderate' ? '#fde68a' : '#bbf7d0'}`
-                    }}>
-                      {report.severity} Anxiety
-                    </span>
+                    {report.severity === 'Not Taken' || !report.severity ? (
+                      <span style={{ padding: '6px 12px', borderRadius: '8px', fontSize: '13px', fontWeight: 700, background: '#f9fafb', color: '#6b7280', border: '1px solid #e5e7eb' }}>
+                        Not Taken
+                      </span>
+                    ) : (
+                      <span style={{
+                        padding: '6px 12px',
+                        borderRadius: '8px',
+                        fontSize: '13px',
+                        fontWeight: 700,
+                        background: report.severity === 'Severe' ? '#fef2f2' : report.severity === 'Moderate' ? '#fffbeb' : '#f0fdf4',
+                        color: report.severity === 'Severe' ? '#dc2626' : report.severity === 'Moderate' ? '#d97706' : '#15803d',
+                        border: `1px solid ${report.severity === 'Severe' ? '#fecaca' : report.severity === 'Moderate' ? '#fde68a' : '#bbf7d0'}`
+                      }}>
+                        {report.severity} Anxiety
+                      </span>
+                    )}
                     {report.risk_level !== 'Low' && (
                       <span style={{
                         padding: '6px 12px',

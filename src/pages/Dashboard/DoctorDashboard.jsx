@@ -16,7 +16,9 @@ import {
   getMentalHealthTestResultsForUser,
   listenForAppointmentsForDoctor,
   updateAppointmentStatus,
-  listenForPatientEmotions
+  listenForPatientEmotions,
+  listenForFacialEmotions,
+  getChattedPatientIds
 } from '../../services/firestore';
 import SessionNotes from '../../components/dashboard/SessionNotes.jsx';
 import EmotionPanel from '../../components/dashboard/EmotionPanel.jsx';
@@ -494,26 +496,46 @@ const AppointmentsTab = ({ appointments, loading, onUpdateStatus, openModal }) =
 };
 
 // ─── Patients Tab ─────────────────────────────────────────────────────────────
-const PatientsTab = ({ patients, loading, unreadCounts, setChatPatient, handleViewHistory, handleStartVideoCall, handleViewReport, handleOpenNotes }) => {
+const PatientsTab = ({ patients, loading, unreadCounts, setChatPatient, handleViewHistory, handleStartVideoCall, handleViewReport, handleOpenNotes, chattedPatientIds = [] }) => {
   const [search, setSearch] = useState('');
-  const filtered = patients.filter(p =>
+  const [view, setView] = useState('my'); // 'my' or 'all'
+
+  const myPatients = patients.filter(p => chattedPatientIds.includes(p.id));
+  const displayPatients = view === 'my' ? myPatients : patients;
+  const filtered = displayPatients.filter(p =>
     (p.displayName || p.name || p.email || '').toLowerCase().includes(search.toLowerCase())
   );
 
   return (
     <div>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '24px' }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '24px', flexWrap: 'wrap', gap: '12px' }}>
         <div>
-          <h1 style={{ color: '#1f2937', fontWeight: 800, fontSize: '24px', letterSpacing: '-0.5px' }}>All Patients</h1>
-          <p style={{ color: '#9ca3af', fontSize: '14px', marginTop: '2px' }}>{loading ? '...' : `${patients.length} patient${patients.length !== 1 ? 's' : ''} under your care`}</p>
+          <h1 style={{ color: '#1f2937', fontWeight: 800, fontSize: '24px', letterSpacing: '-0.5px' }}>{view === 'my' ? 'My Patients' : 'All Patients'}</h1>
+          <p style={{ color: '#9ca3af', fontSize: '14px', marginTop: '2px' }}>{loading ? '...' : `${displayPatients.length} patient${displayPatients.length !== 1 ? 's' : ''} ${view === 'my' ? 'you have interacted with' : 'under your care'}`}</p>
         </div>
-        <input
-          type="text"
-          placeholder="🔍  Search patients..."
-          value={search}
-          onChange={e => setSearch(e.target.value)}
-          style={{ border: '1.5px solid #e5e7eb', borderRadius: '12px', padding: '10px 16px', fontSize: '14px', outline: 'none', width: '220px', background: 'white', color: '#374151', fontFamily: "'Inter', sans-serif" }}
-        />
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          <div style={{ display: 'flex', background: '#f3f4f6', borderRadius: '12px', padding: '3px' }}>
+            {[{ key: 'my', label: 'My Patients' }, { key: 'all', label: 'All Patients' }].map(tab => (
+              <button key={tab.key} onClick={() => setView(tab.key)}
+                style={{
+                  padding: '7px 16px', borderRadius: '10px', border: 'none', cursor: 'pointer',
+                  fontFamily: "'Inter', sans-serif", fontSize: '13px', fontWeight: 600,
+                  background: view === tab.key ? 'linear-gradient(135deg, #4a7c65, #3d6655)' : 'transparent',
+                  color: view === tab.key ? 'white' : '#6b7280',
+                  transition: 'all 0.2s',
+                  boxShadow: view === tab.key ? '0 2px 8px rgba(74,124,101,0.3)' : 'none',
+                }}
+              >{tab.label} ({tab.key === 'my' ? myPatients.length : patients.length})</button>
+            ))}
+          </div>
+          <input
+            type="text"
+            placeholder="🔍  Search patients..."
+            value={search}
+            onChange={e => setSearch(e.target.value)}
+            style={{ border: '1.5px solid #e5e7eb', borderRadius: '12px', padding: '10px 16px', fontSize: '14px', outline: 'none', width: '220px', background: 'white', color: '#374151', fontFamily: "'Inter', sans-serif" }}
+          />
+        </div>
       </div>
 
       {loading ? (
@@ -765,6 +787,7 @@ const DoctorDashboard = () => {
   const [pendingRoomCode, setPendingRoomCode] = useState(null);
   const [videoCallPatient, setVideoCallPatient] = useState(null);
   const [isOutgoingCall, setIsOutgoingCall] = useState(false);
+  const [chattedPatientIds, setChattedPatientIds] = useState([]);
 
   const [viewingPatientHistory, setViewingPatientHistory] = useState(null);
   const [reportPatient, setReportPatient] = useState(null);
@@ -775,6 +798,7 @@ const DoctorDashboard = () => {
   const [detectedEmotion, setDetectedEmotion] = useState(null);
   const [emotionHistory, setEmotionHistory] = useState([]);
   const [showEmotionPanel, setShowEmotionPanel] = useState(false);
+  const [show24hOnly, setShow24hOnly] = useState(false);
   const [audioEmotionHistory, setAudioEmotionHistory] = useState([]);  // Phase 3: vocal emotion log
   
   // Phase 5 & 6
@@ -783,10 +807,12 @@ const DoctorDashboard = () => {
   const [selectedPatientForBriefing, setSelectedPatientForBriefing] = useState(null);
 
   // Real-time patient emotion intelligence (text-based)
-  const [patientTextEmotions, setPatientTextEmotions] = useState([]); // from Firestore listener
+  const [patientTextEmotions, setPatientTextEmotions] = useState([]); // from text chat
+  const [patientFacialEmotions, setPatientFacialEmotions] = useState([]); // from camera
   const [currentPatientEmotion, setCurrentPatientEmotion] = useState(null);
   const [sustainedStressAlert, setSustainedStressAlert] = useState(null);
   const emotionListenerRef = useRef(null);
+  const facialEmotionListenerRef = useRef(null);
 
   const handleAudioEmotion = useCallback((result) => {
     setAudioEmotionHistory(prev => [...prev, result].slice(-30)); // keep last 30 readings
@@ -823,6 +849,11 @@ const DoctorDashboard = () => {
       setPendingRoomCode(incomingCall.roomId);
       setIsOutgoingCall(false);
       setVideoCallOpen(true);
+      // Close any open chat modals so only video call shows
+      setChatPatient(null);
+      setModalOpen(false);
+      setModalData(null);
+      setModalType('');
     }
   }, [callStatus, incomingCall, videoCallOpen, patients]);
 
@@ -921,6 +952,20 @@ const DoctorDashboard = () => {
     fetchPatients();
   }, []);
 
+  // Fetch which patients this doctor has previously interacted with
+  useEffect(() => {
+    if (!currentUser?.uid) return;
+    const fetchChattedPatients = async () => {
+      try {
+        const ids = await getChattedPatientIds(currentUser.uid);
+        setChattedPatientIds(ids);
+      } catch (err) {
+        setChattedPatientIds([]);
+      }
+    };
+    fetchChattedPatients();
+  }, [currentUser]);
+
   // Real-time listener for scheduled appointments
   useEffect(() => {
     if (!currentUser) return;
@@ -982,29 +1027,12 @@ const DoctorDashboard = () => {
     // eslint-disable-next-line
   }, [modalOpen, modalType, modalData, currentUser]);
 
-  // Subscribe to patient text emotions when scheduled chat opens
+  // Subscribe to patient emotions when scheduled chat opens
   useEffect(() => {
     if (modalOpen && modalType === 'view' && modalData?.id) {
       const chatId = modalData.id;
-      setPatientTextEmotions([]);
-      setCurrentPatientEmotion(null);
-      setSustainedStressAlert(null);
       emotionListenerRef.current = listenForPatientEmotions(chatId, (emotions) => {
         setPatientTextEmotions(emotions);
-        if (emotions.length > 0) {
-          setCurrentPatientEmotion(emotions[0]); // most recent
-          // Sustained stress detection: check last 3 emotions
-          const last3 = emotions.slice(0, 3);
-          const negativeEmotions = ['Stressed', 'Anxious', 'Sad', 'Overwhelmed', 'Hopeless', 'Angry', 'Fearful'];
-          const allNegative = last3.length >= 3 && last3.every(e => negativeEmotions.includes(e.emotion));
-          if (allNegative) {
-            setSustainedStressAlert('⚠️ Patient showing continuous stress');
-          } else if (emotions.length >= 2 && emotions[0].severity === 'high' && emotions[1].severity !== 'high') {
-            setSustainedStressAlert('⚠️ Emotional spike detected');
-          } else {
-            setSustainedStressAlert(null);
-          }
-        }
       });
     } else {
       if (emotionListenerRef.current) {
@@ -1054,33 +1082,28 @@ const DoctorDashboard = () => {
     // eslint-disable-next-line
   }, [chatPatient, currentUser]);
 
-  // Subscribe to patient text emotions when direct chat opens
+  // Subscribe to patient text and facial emotions when direct chat opens
   useEffect(() => {
     if (chatPatient && currentUser) {
       const chatId = `${currentUser.uid}_${chatPatient.id}`;
       setPatientTextEmotions([]);
+      setPatientFacialEmotions([]);
       setCurrentPatientEmotion(null);
       setSustainedStressAlert(null);
       emotionListenerRef.current = listenForPatientEmotions(chatId, (emotions) => {
         setPatientTextEmotions(emotions);
-        if (emotions.length > 0) {
-          setCurrentPatientEmotion(emotions[0]);
-          const last3 = emotions.slice(0, 3);
-          const negativeEmotions = ['Stressed', 'Anxious', 'Sad', 'Overwhelmed', 'Hopeless', 'Angry', 'Fearful'];
-          const allNegative = last3.length >= 3 && last3.every(e => negativeEmotions.includes(e.emotion));
-          if (allNegative) {
-            setSustainedStressAlert('⚠️ Patient showing continuous stress');
-          } else if (emotions.length >= 2 && emotions[0].severity === 'high' && emotions[1].severity !== 'high') {
-            setSustainedStressAlert('⚠️ Emotional spike detected');
-          } else {
-            setSustainedStressAlert(null);
-          }
-        }
+      });
+      facialEmotionListenerRef.current = listenForFacialEmotions(chatPatient.id, (emotions) => {
+        setPatientFacialEmotions(emotions);
       });
     } else {
       if (emotionListenerRef.current) {
         emotionListenerRef.current();
         emotionListenerRef.current = null;
+      }
+      if (facialEmotionListenerRef.current) {
+        facialEmotionListenerRef.current();
+        facialEmotionListenerRef.current = null;
       }
     }
     return () => {
@@ -1088,8 +1111,34 @@ const DoctorDashboard = () => {
         emotionListenerRef.current();
         emotionListenerRef.current = null;
       }
+      if (facialEmotionListenerRef.current) {
+        facialEmotionListenerRef.current();
+        facialEmotionListenerRef.current = null;
+      }
     };
   }, [chatPatient, currentUser]);
+
+  useEffect(() => {
+    const allEmotions = [...patientTextEmotions, ...patientFacialEmotions].sort((a, b) => {
+      const tsA = a.timestamp?.seconds ? a.timestamp.seconds * 1000 : new Date(a.timestamp).getTime();
+      const tsB = b.timestamp?.seconds ? b.timestamp.seconds * 1000 : new Date(b.timestamp).getTime();
+      return tsB - tsA;
+    });
+
+    if (allEmotions.length > 0) {
+      setCurrentPatientEmotion(allEmotions[0]);
+      const last3 = allEmotions.slice(0, 3);
+      const negativeEmotions = ['Stressed', 'Anxious', 'Sad', 'Overwhelmed', 'Hopeless', 'Angry', 'Fearful'];
+      const allNegative = last3.length >= 3 && last3.every(e => negativeEmotions.includes(e.emotion));
+      if (allNegative) {
+        setSustainedStressAlert('⚠️ Patient showing continuous stress');
+      } else if (allEmotions.length >= 2 && allEmotions[0].severity === 'high' && allEmotions[1].severity !== 'high') {
+        setSustainedStressAlert('⚠️ Emotional spike detected');
+      } else {
+        setSustainedStressAlert(null);
+      }
+    }
+  }, [patientTextEmotions, patientFacialEmotions]);
 
   useEffect(() => {
     const allMessages = [...chatMessages, ...chatMessagesDirect];
@@ -1288,6 +1337,7 @@ const DoctorDashboard = () => {
               handleStartVideoCall={handleStartVideoCall}
               handleViewReport={setReportPatient}
               handleOpenNotes={setNotesPatient}
+              chattedPatientIds={chattedPatientIds}
             />
           )}
           {activeTab === 'profile' && (
@@ -1454,7 +1504,12 @@ const DoctorDashboard = () => {
                 <button onClick={() => {
                   const patientName = modalData?.patientName || 'Patient';
                   const patientId = modalData?.patientId;
-                  setVideoCallPatient({ id: patientId, displayName: patientName, photoURL: modalData?.patientPhotoURL });
+                  const patientPhoto = modalData?.patientPhotoURL;
+                  // Close chat modal so only video call shows
+                  setModalOpen(false);
+                  setModalData(null);
+                  setModalType('');
+                  setVideoCallPatient({ id: patientId, displayName: patientName, photoURL: patientPhoto });
                   setIsOutgoingCall(true);
                   setVideoCallOpen(true);
                   if (patientId) startCall(patientId, patientName);
@@ -1495,15 +1550,20 @@ const DoctorDashboard = () => {
                     <span style={{ color: 'white', fontSize: '12px' }}>{getEmotionEmoji(detectedEmotion)} {detectedEmotion}</span>
                   </div>
                 )}
-                <button onClick={() => { closeChatModals(); handleViewHistory(chatPatient); }} style={{ width: '32px', height: '32px', borderRadius: '8px', background: 'rgba(255,255,255,0.15)', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'white' }} title="View Past 48h History">
-                  <FaHistory style={{ fontSize: '13px' }} />
+                <button onClick={() => setShow24hOnly(v => !v)}
+                  style={{ height: '32px', padding: '0 10px', borderRadius: '8px', background: show24hOnly ? 'rgba(251,191,36,0.85)' : 'rgba(255,255,255,0.15)', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px', color: 'white', fontSize: '11px', fontWeight: 700 }}
+                  title="Toggle last 24h messages only">
+                  <FaHistory style={{ fontSize: '11px' }} /> 24h
                 </button>
                 <button onClick={() => {
-                  const patientName = chatPatient.displayName || chatPatient.name || chatPatient.email || 'Patient';
-                  setVideoCallPatient(chatPatient);
+                  const patient = chatPatient;
+                  const patientName = patient.displayName || patient.name || patient.email || 'Patient';
+                  // Close chat modal so only video call shows
+                  setChatPatient(null);
+                  setVideoCallPatient(patient);
                   setIsOutgoingCall(true);
                   setVideoCallOpen(true);
-                  startCall(chatPatient.id, patientName);
+                  startCall(patient.id, patientName);
                 }} style={{ width: '32px', height: '32px', borderRadius: '8px', background: 'rgba(96,165,250,0.6)', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'white' }} title="Start Video Call">
                   <FaVideo style={{ fontSize: '13px' }} />
                 </button>
@@ -1542,17 +1602,31 @@ const DoctorDashboard = () => {
                 )}
               </div>
             )}
+            {/* 24h filter bar */}
+            {show24hOnly && (
+              <div style={{ padding: '6px 16px', background: '#fffbeb', borderBottom: '1px solid #fde68a', fontSize: '11px', fontWeight: 600, color: '#d97706' }}>
+                ⏱ Showing last 24 hours only
+              </div>
+            )}
             {/* Chat body */}
             <div ref={chatBodyRefDirect} style={{ flex: 1, overflowY: 'auto', padding: '20px', display: 'flex', flexDirection: 'column', gap: '10px', background: 'linear-gradient(180deg, #f8faf8 0%, #ffffff 100%)' }}>
               {chatLoadingDirect ? (
                 <p style={{ textAlign: 'center', color: '#9ca3af', padding: '32px 0', fontSize: '13px' }}>Loading messages...</p>
-              ) : chatMessagesDirect.length === 0 ? (
+              ) : (() => {
+                const cutoff24h = Date.now() - 24 * 60 * 60 * 1000;
+                const filtered = show24hOnly
+                  ? chatMessagesDirect.filter(msg => {
+                      const ts = msg.timestamp?.seconds ? msg.timestamp.seconds * 1000 : new Date(msg.timestamp).getTime();
+                      return ts >= cutoff24h;
+                    })
+                  : chatMessagesDirect;
+                return filtered.length === 0 ? (
                 <div style={{ textAlign: 'center', padding: '40px 0' }}>
                   <div style={{ fontSize: '32px', marginBottom: '8px' }}>💬</div>
                   <p style={{ color: '#9ca3af', fontSize: '13px' }}>No messages yet. Start the conversation!</p>
                 </div>
               ) : (
-                chatMessagesDirect.map(msg =>
+                filtered.map(msg =>
                   msg.videoCall ? (
                     <div key={msg.id} style={{ display: 'flex', justifyContent: 'center', margin: '8px 0' }}>
                       <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '16px', padding: '12px 16px', display: 'flex', alignItems: 'center', gap: '12px' }}>
@@ -1603,7 +1677,8 @@ const DoctorDashboard = () => {
                     );
                   })()
                 )
-              )}
+              );
+              })()}
             </div>
             {/* Sustained stress alert */}
             {sustainedStressAlert && (
@@ -1623,6 +1698,37 @@ const DoctorDashboard = () => {
                   <span style={{ color: '#9ca3af' }}>
                     {currentPatientEmotion.severity && `Severity: ${currentPatientEmotion.severity}`}
                   </span>
+                </div>
+              );
+            })()}
+            {/* Emotion timeline (last 24h text & facial emotions) */}
+            {(patientTextEmotions.length > 0 || patientFacialEmotions.length > 0) && (() => {
+              const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+              const allEmotions = [...patientTextEmotions, ...patientFacialEmotions].sort((a, b) => {
+                const tsA = a.timestamp?.seconds ? a.timestamp.seconds * 1000 : new Date(a.timestamp).getTime();
+                const tsB = b.timestamp?.seconds ? b.timestamp.seconds * 1000 : new Date(b.timestamp).getTime();
+                return tsB - tsA;
+              });
+              const recent = allEmotions.filter(e => {
+                const ts = e.timestamp?.seconds ? e.timestamp.seconds * 1000 : new Date(e.timestamp).getTime();
+                return ts >= cutoff;
+              }).slice(0, 12);
+              if (recent.length === 0) return null;
+              return (
+                <div style={{ padding: '8px 16px', background: '#f8faff', borderBottom: '1px solid #e0e7ff' }}>
+                  <p style={{ fontSize: '10px', fontWeight: 700, color: '#6b7280', textTransform: 'uppercase', letterSpacing: '0.6px', marginBottom: '6px' }}>Emotion Timeline (24h)</p>
+                  <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+                    {recent.map((e, i) => {
+                      const tc = getEmotionTagColor(e.emotion);
+                      const isCamera = e.source === 'camera';
+                      return (
+                        <span key={i} title={`${isCamera ? '📸 Facial: ' : '💬 Text: '}${e.emotion}${e.confidence ? ` · ${Math.round(e.confidence * 100)}%` : ''}`}
+                          style={{ fontSize: '11px', padding: '2px 8px', borderRadius: '999px', background: tc.bg, color: tc.color, border: `1px solid ${tc.border}`, fontWeight: 600, cursor: 'default' }}>
+                          {isCamera ? '📸 ' : ''}{getEmotionEmoji(e.emotion)} {e.emotion}
+                        </span>
+                      );
+                    })}
+                  </div>
                 </div>
               );
             })()}
@@ -1760,7 +1866,7 @@ const DoctorDashboard = () => {
 
       {/* Phase 6: Patient History Panel */}
       <PatientHistoryPanel 
-        open={historyPanelOpen}
+        open={historyPanelOpen && !!viewingPatientHistory}
         onClose={() => setHistoryPanelOpen(false)}
         patient={viewingPatientHistory}
       />
